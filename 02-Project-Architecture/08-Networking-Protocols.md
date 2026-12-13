@@ -40,9 +40,9 @@ Our microservices communicate through four primary channels: gRPC for control, N
         - Rust constants in `microservice_toolbox::contracts`: `LOGGER_CAPNP_SCHEMA` and `NOTIFIER_CAPNP_SCHEMA`.
     - Dynamic `web-interface` contract inspection passes these SSoT constants to `ExtractCapnpOperations` / `extract_capnp_operations(...)`. Never duplicate `logger.capnp` or `notifier.capnp` in individual service repositories.
 - **Hardening Rules**:
-    - **Framing**: ALL messages must use a 4-byte Big-Endian length prefix.
-    - **Identity & Cryptographic Binding**: ALL connections must perform a `HelloMsg` handshake immediately upon connection. On `tls-hello` / mTLS connections, dual-mode servers cryptographically verify `HelloMsg.FromName` against the leaf client certificate's Subject CN (strictly within X.509 `TBSCertificate.subject`, never Issuer CN) or `spiffe://.../sa/<service>/node/<node>` URI SAN.
-    - **Dual-Mode `auto-hello` (Single-Port `0x16` Peek)**: Fleet clients dial `auto-hello:<service>` (same-machine `127.0.0.1`/local NICs use zero-TLS `tcp-hello`; external/WireGuard/cross-node IPs automatically upgrade to `tls-hello` mTLS). Servers (`config-server:3306`, `notif-server:1026`, Rust `log-server:9020`) peek the first wire byte (`0x16` TLS ClientHello vs. `0x00` Cap'n Proto) to serve both on one port. In `tls_mode: "auto"`, unprovisioned pre-populated `local.<svc>.tls` paths degrade cleanly to local plaintext while `strict`/`remote_only` or partial/corrupt cert files fail fast at startup.
+    - **Framing**: ALL stream messages use a 4-byte Big-Endian length prefix with `bufio.Reader.Peek(4)` lossless partial-header handling (`readMu` serialized), compile-time `MaxPayloadSize = 64MB` pre-allocation enforcement (`ErrFrameTooLarge`), optional caller-bounded reads (`ReadMessageBounded`), and fail-closed socket closure on mid-header EOF or incomplete body reads.
+    - **Identity & Cryptographic Binding**: ALL `*-hello` connections perform a `HelloMsg` handshake immediately upon connection. On `tls-hello` / `auto-hello` mTLS connections (`VerifyClient: true`, which fails fast at listener startup if `CAFile` is empty), servers cryptographically verify `HelloMsg.FromName` against the leaf client certificate's Subject CN (strictly within X.509 `TBSCertificate.subject`, never Issuer CN) or `spiffe://.../sa/<service>/node/<node>` URI SAN, failing closed on missing/empty-SAN/mismatched client certificates. `GetPeerVerification(conn)` / `RequireVerifiedIdentity` distinguishes `PeerAuthServiceAuthenticated` from unverified `PeerAuthClaimed` (plaintext TCP/SHM/UDP).
+    - **Dual-Mode `auto-hello` (Single-Port `0x16` Peek & Fail-Closed TLS Policy)**: Fleet clients dial `auto-hello:<service>` (same-machine `127.0.0.1`/local NICs use zero-TLS `tcp-hello`; external/WireGuard/cross-node IPs automatically upgrade to `tls-hello` mTLS). Servers (`config-server:3306`, `notif-server:1026`, Rust `log-server:9020`) peek the first wire byte (`0x16` TLS ClientHello vs. `0x00` Cap'n Proto) to serve both on one port. `ValidateTLSMode` accepts only `""`/`auto`, `remote_only`, `strict`, `required`, and `disabled` (failing fast with `ErrInvalidTLSMode` on unknown values). In `tls_mode: "auto"`, unprovisioned pre-populated `local.<svc>.tls` paths degrade cleanly **only for local machine peers** (`MachineDetector.IsLocalAddress`), rejecting non-local client dials and non-local inbound connections fail-closed with `ErrTLSCredentialsRequired` whenever `tls_mode != "disabled"`, while `strict`/`remote_only` or partial/corrupt cert files fail fast at startup.
     - **Cold-Boot Reconnect Throttling**: `ModeNonBlocking` background reconnects (`flexible-logger` / `RemoteNotifier`) emit rate-limited canonical `WARNING` notices (`ReportTransientReconnectWarning`) rather than per-message `ERROR` floods so supervisor diagnostics (`watchdog.log`) never hide real process crashes.
 - **Serialization**: Packed Cap'n Proto for data, Unpacked for handshakes.
 - **Library**: `github.com/Bastien-Antigravity/safe-socket` provides the transport layer.
@@ -75,18 +75,18 @@ Every core microservice (e.g., `config-server`, `notif-server`, `data-ingestor`)
     - **Endpoints**: `/api/v1/status`, `/api/v1/config/list`, etc.
     - **Port**: Always `Base + 3` (Shadow Port Protocol).
 
-### 7. Heartbeat Safety Ratio (2.5x)
-To prevent "Zombie Connections" (where a process thinks a socket is alive but it's actually stuck), we enforce the **2.5x Safety Ratio**:
-- **Rule**: The Heartbeat interval MUST be at least 2.5x faster than the Idle Timeout (Deadline).
-- **Standard**: If `IdleTimeout = 500ms`, then `HeartbeatInterval = 200ms`.
-- **Goal**: Proactively prove the connection is "Dead" and trigger reconnection before the application hits a blocking timeout.
+### 7. Heartbeat Safety Ratio (2.5x, Client-Driven Unilateral)
+To prevent "Zombie Connections" (where a process thinks a socket is alive but the peer is dead), `safe-socket` uses **client-driven unilateral 0-byte heartbeat frames** (not bidirectional ping/pong) governed by the **2.5x Safety Ratio**:
+- **Rule**: On persistent TCP/TLS clients, `HeartbeatInterval = IdleTimeout / 2.5` (floored at `10ms` and suppressed below transport `minThreshold`: `50ms` SHM, `150ms` local, `300ms` remote). Servers default to `HeartbeatInterval = 0` (passive), and UDP/SHM disable heartbeat tickers by default.
+- **Hybrid Defaults (`ResolveRuntimeConfig` / `ResolveHybridTimeouts`)**: Local TCP/TLS = `60s` client (`24s` heartbeat) / `10m` server; Docker TCP/TLS = `30s` client (`12s` heartbeat) / `3m` server; UDP = `5s`; SHM = `0` (infinite wait).
+- **Goal**: Refresh active server read deadlines on idle client links while detecting truly silent/crashed peers via `os.ErrDeadlineExceeded` without causing server-outbound buffer stalls on write-only producers.
 
-### 7. Health & Status
+### 8. Health & Status
 - **Standard**: Always implement `grpc_health_v1` for service health checks.
 - **Status Reporting**: Report serving status as `SERVING` only when all internal sub-processes are successfully initialized.
 - **Container Health**: Docker health checks use `pg_isready` (DB), HTTP monitoring (NATS), or gRPC health (application services).
 
-### 8. The Log Bridge Pattern
+### 9. The Log Bridge Pattern
 - **Definition**: A gRPC gateway (Port 9021) used as a bridge for clients without raw TCP access (e.g., Web/JS).
 - **Semantics**: Named `LogBridge` (`logservice.LogBridge`) exposing `LogMessage`, `GetTailLogs`, `StreamLogs`, and `GetExchangeContracts`.
 - **Data Flow**: Logs received via the Bridge are mapped to the same internal ordered stream as TCP messages.

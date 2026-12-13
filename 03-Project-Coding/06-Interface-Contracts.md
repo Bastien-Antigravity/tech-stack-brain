@@ -38,20 +38,21 @@ AddMetadata(key, value string)
 
 ## Socket Ecosystem
 
-### `safe-socket/interfaces.Socket`
+### `safe-socket/interfaces` (`ClientSocket`, `ServerSocket`, `Socket`, `TransportConnection`)
 ```
-Common:    Close(), SetLogger()
-Client:    Open(), Send(), Write(), Read(), Receive()
-Server:    Listen(), Accept() -> TransportConnection
-Deadlines: SetDeadline(), SetReadDeadline(), SetWriteDeadline()
+ClientSocket:         Open(), Close(), Send(), Write(), Read(), Receive(), ReadMessage(), SetLogger(), SetDeadline(), SetReadDeadline(), SetWriteDeadline(), SetIdleTimeout()
+ServerSocket:         Listen(), Accept() -> TransportConnection, Close(), SetLogger(), SetDeadline(), SetReadDeadline(), SetWriteDeadline()
+Socket (legacy union): ClientSocket + ServerSocket + SetIdleTimeout()
+BoundedMessageReader: ReadMessageBounded(maxBytes int) ([]byte, error)   // optional pre-allocation cap (FramedTCP, SHM, wrappers)
+Identity & Auth:      GetIdentity(conn) -> *HelloMsg, GetPeerVerification(conn) -> PeerVerification (None | Claimed | TLSVerified | ServiceAuthenticated)
 ```
 
 ### `safe-socket/interfaces.SocketProfile`
 ```
 GetName() string
 GetAddress() string
-GetTransport() TransportType   // FramedTCP | UDP | SharedMemory
-GetProtocol() ProtocolType     // none | hello
+GetTransport() TransportType   // FramedTCP | TLS | AutoTLS | UDP | SharedMemory
+GetProtocol() ProtocolType     // none | hello | reliable
 GetConnectTimeout() int
 ```
 

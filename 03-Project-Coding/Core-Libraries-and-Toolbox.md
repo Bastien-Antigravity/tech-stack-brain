@@ -90,12 +90,14 @@ graph TD
 
 ## 4. safe-socket
 **Module**: `github.com/Bastien-Antigravity/safe-socket`
-**Languages**: Go, Python, C API
-**Role**: Universal high-performance transport (TCP/UDP/SHM) with **Infinite Wait** resilience.
+**Languages**: Go (core engine), C ABI v1 (`libsafesocket`), Python, Rust, C++17, VBA
+**Role**: Universal high-performance transport layer supporting Framed TCP, TLS / dual-mode `auto-hello` (`0x16` peek), UDP / ordered sliding-window `udp-reliable` (RUDP), and `0600` cache-line-aligned Shared Memory (`SHM`).
 
 ### Architecture
-- **Zombie Detection**: Utilizes adaptive heartbeats to detect dead connections in background streams.
-- **Zero-Timeout Reads**: Supports persistent blocking reads while maintaining active health monitoring.
+- **Lifecycle & Concurrency Safety**: `SocketClient` enforces a 4-state lifecycle (`CLOSED -> OPENING -> OPEN -> CLOSING -> CLOSED`) with dial `context.Context` cancellation on `Close()` and lock-free `atomic.Pointer` steady-state I/O; `SocketServer` atomically synchronizes listener state, `WaitGroup`, and `activeConns` registration with bounded `ShutdownTimeout` (`5s` default) draining.
+- **Framing & Fail-Closed TLS**: 4-byte Big-Endian length framing with inline `smallWriteBuf [512]byte` (`0 B/op, 0 allocs/op` for `<= 508B`), `readMu`-serialized `Peek(4)` header parsing, `MaxPayloadSize = 64MB` + `ReadMessageBounded`, fail-closed non-local TLS policy (`ErrTLSCredentialsRequired`, `ValidateTLSMode`), and cryptographic mTLS `PeerVerification` (`GetPeerVerification(conn)` / `RequireVerifiedIdentity`).
+- **Unified Hybrid Timeouts & Unilateral Heartbeats**: `models.ResolveRuntimeConfig` / `ResolveHybridTimeouts` sets `60s`/`10m` (local TCP/TLS), `30s`/`3m` (Docker TCP/TLS), `5s` (UDP), and `0` infinite wait (SHM, or explicit `DisableTimeout: true` / `Deadline < 0` / `SetIdleTimeout(0)`), with client-driven unilateral 0-byte heartbeats (`IdleTimeout / 2.5`) and synchronous worker teardown.
+- **SHM, RUDP & WireTap**: Exclusive atomic `StatusConnecting` SHM claim (`ErrShmBusy`), monotonic `OffsetSessionGen`, and dead-PID zombie reclamation; bounded `udp-reliable` (`rudpMaxWindow = 256`, in-order delivery, terminal `ErrDeliveryFailed`); lazy WireTap telemetry worker with barrier-acknowledged `FlushTelemetry(timeout)`.
 
 ---
 

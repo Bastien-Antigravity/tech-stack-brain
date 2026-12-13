@@ -29,7 +29,7 @@ The platform consists of the following services and libraries:
 | `microservice-toolbox` | Go/Rust/Python | Shared config, CLI, networking primitives |
 | `universal-logger` | Go/C++ | Standardized logging facade and bootstrap |
 | `distributed-config` | Go | Configuration loading, env expansion, sync |
-| `safe-socket` | Go/Python | Cap'n Proto transport for log messages |
+| `safe-socket` | Go/Python/Rust/C++/VBA | Framed TCP, TLS (`auto-hello`), UDP/RUDP & SHM transport layer + C ABI v1 |
 | `flexible-logger` | Go | Legacy log processing engine / log routing |
 | `docker-deployment` | Docker | Production docker-compose orchestration |
 | `testing-sandbox` | Shell | Integration and resilience testing harness |

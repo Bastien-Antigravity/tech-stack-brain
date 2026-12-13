@@ -35,21 +35,22 @@ In `SocketServer.Accept()` (`safe-socket/src/facade/socket_server.go`):
 1. **Phase 1 (Pre-Handshake)**: Immediately enforce `handshakeTimeout` (`200ms` local, `500ms` remote, `100ms` SHM, or explicit `Config.HandshakeTimeout`) on `conn` before calling `proto.WaitInitiation(conn)`.
    - If the peer disconnects cleanly (`io.EOF` / `io.ErrUnexpectedEOF`), log at `DEBUG`, close the socket, and continue `Accept()`.
    - If the peer stalls past `handshakeTimeout`, sends an incomplete frame, or sends an invalid/corrupted Cap'n Proto payload, close the socket immediately and return the error so the caller (`config-server` / `notif-server` accept loop or caller) rejects it cleanly and the client reconnects with a fresh `HelloMsg`.
-2. **Phase 2 (Post-Handshake)**: Only after `WaitInitiation(conn)` succeeds, call `conn.SetIdleTimeout(idleTimeout)` (`10m` local, `3m` Docker, or configured `Deadline`) before handing `conn` to the per-connection handler goroutine (`go handleConnection(conn)`).
-   - Microservice connection handlers MUST verify `identity := safesocket.GetIdentity(conn)` immediately on entry and close the connection if missing or malformed.
+2. **Phase 2 (Post-Handshake)**: Only after `WaitInitiation(conn)` (and mTLS leaf certificate binding when `ClientCertRequired` is active, rejecting missing/empty-SAN/mismatched client certificates fail-closed) succeeds, call `conn.SetIdleTimeout(idleTimeout)` (`10m` local, `3m` Docker, or configured `Deadline`) before handing `conn` to the per-connection handler goroutine (`go handleConnection(conn)`).
+   - Microservice connection handlers MUST verify `identity := safesocket.GetIdentity(conn)` (and `safesocket.GetPeerVerification(conn)` / `SocketConfig.RequireVerifiedIdentity` when cryptographic `PeerAuthServiceAuthenticated` identity is required instead of unverified `PeerAuthClaimed`) immediately on entry and close the connection if missing or malformed.
 
-### B. Unified Hybrid Timeout Matrix & Client-Driven Unilateral Heartbeats
-- `ResolveHybridTimeouts` (`safe-socket/src/models/hybrid_timeout.go`) is the sole default resolver for both `Create*` and `CreateHybrid`:
+### B. Unified Runtime Config & Hybrid Timeout Matrix (`ResolveRuntimeConfig`)
+- `models.ResolveRuntimeConfig` (`ResolvedSocketConfig`, delegating hybrid defaults to `ResolveHybridTimeouts` in `safe-socket/src/models/hybrid_timeout.go`) is the single authoritative runtime timeout/heartbeat/handshake/shutdown resolver shared by `SocketClient` and `SocketServer`:
   - **Local TCP/TLS**: `60s` client (`24s` heartbeat at `IdleTimeout / 2.5`), `10m` server (`0` outbound heartbeat).
   - **Docker TCP/TLS**: `30s` client (`12s` heartbeat), `3m` server (`0` outbound heartbeat).
   - **UDP**: `5s` idle timeout, no heartbeat ticker.
   - **SHM**: `0` infinite wait (`DisableTimeout: true`).
+  - **Server Shutdown Drain**: `SocketConfig.ShutdownTimeout` (`5s` default) governs bounded handler draining in `SocketServer.Close()` independently of `Deadline`.
 - Infinite wait is explicitly honored whenever `DisableTimeout: true`, `Deadline < 0`, or `SetIdleTimeout(0)` is requested, and explicit per-operation `SetReadDeadline` / `SetWriteDeadline` values are never overwritten by automatic activity refreshes.
-- `HeartbeatConnection` is client-driven (`disabled: interval <= 0`): server connections default to `HeartbeatInterval = 0` and never spawn outbound heartbeat tickers on `SetIdleTimeout(...)`.
+- `HeartbeatConnection` is client-driven (`disabled: interval <= 0`): server connections default to `HeartbeatInterval = 0` and never spawn outbound heartbeat tickers on `SetIdleTimeout(...)`. Stopping or restarting a heartbeat ticker synchronously awaits `doneHeartbeat`.
 
-### C. Fail-Fast Dial Boundary & Hot-Path Framing
-- `SocketClient.Open()` performs a single bounded dial + optional `HelloProtocol.Initiate` attempt and closes partial sockets on failure. All reconnection backoff and 3-failure `AppConfig` live-sync resolution live in `microservice-toolbox/go/pkg/conn_manager`.
-- `FramedTCPSocket.Write` uses a stack `[512]byte` buffer (`0 B/op`, single write syscall) for payloads `<= 508B` (including 0-byte heartbeats), `net.Buffers` (`writev`) scatter-gather I/O for large cleartext TCP frames, and a single coalesced write for large TLS records; `ReadMessage()` reads the 4-byte length prefix into a stack `[4]byte` array.
+### C. Fail-Fast Client Lifecycle State Machine & Hot-Path Framing
+- `SocketClient` uses an explicit 4-state lifecycle (`CLOSED -> OPENING -> OPEN -> CLOSING -> CLOSED`) so concurrent `Open()` calls never spawn duplicate sockets, `Close()` cancels in-flight TCP/TLS dials immediately via `ConnectContext`/`ConnectTLSContext`, and steady-state `Read`/`Write` operations read the active transport lock-free via `atomic.Pointer`. All reconnection backoff and 3-failure `AppConfig` live-sync resolution live in `microservice-toolbox/go/pkg/conn_manager`.
+- `FramedTCPSocket.Write` reuses an inline `smallWriteBuf [512]byte` field under `writeMu` (`0 B/op, 0 allocs/op`, single write syscall) for payloads `<= 508B` (including 0-byte heartbeats), `net.Buffers` (`writev`) scatter-gather I/O for large cleartext TCP frames, and a single coalesced write for large TLS records; `Read` / `ReadMessage` / `ReadMessageBounded` serialize under `readMu`, inspect headers via `bufio.Reader.Peek(4)` (preserving `<4`-byte partial headers across read timeouts and failing closed on mid-header EOF or incomplete body reads).
 
 ## 4. Consequences
 - **Positive**: Slow-Loris / partial-packet clients can no longer wedge `Accept()` for 10 minutes; write-only clients cannot suffer server heartbeat buffer backpressure; dial failures surface immediately to `conn_manager`; small frames achieve zero heap allocation on write.
