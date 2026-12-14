@@ -19,3 +19,12 @@ tags:
 - **Docker Standards**: `02-Project-Architecture/12-Docker-Deployment-Standards.md` governs multi-stage containerization, network definitions, and watchtower labels.
 
 - **2026-12-07 (Safe-by-Design Ledger Refresh)**: Regenerated `02-Project-Architecture/15-Safe-By-Design-Invariants.md` using the upgraded precision `debloat-audit` engine across the workspace.
+
+
+---
+
+## 2026-12-14 (UTC) — Architecture Standards Code-Truth Alignment (Mission: `CODE-DOC-PARITY-2026-12-14`)
+- **Role**: `DocMaintainer` / `Sentinel`
+- **Summary**: Corrected code-vs-doc drift in `02-Project-Architecture/Global-Architecture-Rules.md` and `07-Configuration-Standard.md`:
+  - Removed retired `nilaway`/mutation-testing reference and illegal `go work init` Dockerfile rule in `Global-Architecture-Rules.md`, replacing them with the active 5-engine `./fleet.sh audit` gate and lockfile-exact `GOWORK=off` builds; resolved contradictory gRPC lifecycle sentence.
+  - Removed retired `Auto-Skeleton` claim in `07-Configuration-Standard.md`, corrected Go `OnLiveConfUpdate` callback type (`map[string]map[string]string`), replaced `appConfig.Config.Capabilities` with `appConfig.CapabilitiesSnapshot()`, documented `${VAR:default}` + `${VAR:-default}`, updated the 5-tier private key hierarchy (`os.OpenRoot`), corrected VBA `UnmarshalLocal` (`GetLocal`), and removed cross-library Go-heap overclaim.

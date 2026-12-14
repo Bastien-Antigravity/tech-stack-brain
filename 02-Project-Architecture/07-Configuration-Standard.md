@@ -15,7 +15,7 @@ Our microservices avoid hardcoded parameters. All settings are sourced from a la
 
 ### 1. Configuration Loading via Microservice-Toolbox
 - **The Interface**: `microservice-toolbox` is the **Universal Entry Point** for all services. To ensure performance and portability, it provides native implementations for each language while maintaining strict API parity.
-- **The Engine**: In Go, the toolbox wraps `distributed-config`. In Python and Rust, the toolbox provides a native implementation of the same standard.
+- **The Engine**: In Go, the toolbox wraps `distributed-config` natively (`distributed_config.NewE`). In Python, Rust, C++, and VBA, the toolbox bridges to the compiled Go `libdistconf` shared library via FFI (with local YAML fallback in Python/Rust only when running without `libdistconf`).
 - **Entry Point**: ALL services must use `microservice-toolbox` to load configuration:
   - Go: `config.LoadConfig("standalone", nil)` → returns `*AppConfig`
   - Rust: `microservice_toolbox::config::load_config("standalone")` → returns `Result<AppConfig>`
@@ -23,21 +23,21 @@ Our microservices avoid hardcoded parameters. All settings are sourced from a la
 - **Profiles**:
   - `standalone` / `test` → **Dev Mode**: Local YAML file is the hard override.
   - Any other profile → **Production Mode**: Config Server is authoritative; local file fills gaps (e.g., local overrides).
-- **Search Paths (Locality Rule)**: To ensure predictability, configuration loaders MUST prioritize the **Binary's Home Directory** over the Current Working Directory (CWD).
-  - **Auto-Skeleton (Zero-Config)**: If the target config file (e.g., `standalone.yaml`) is missing, the library automatically generates a complete, platform-standard skeleton in the binary's folder.
+- **Search Paths (Locality Rule & Fail-Fast Discovery)**: Configuration loaders check explicit `CONFIG_PATH` / `SHARED_CONFIG_PATH` first (failing fast if an explicit `CONFIG_PATH` does not exist), then prioritize the **Binary's Home Directory** over the Current Working Directory (CWD) and walk ancestor project roots.
+  - **Fail-Fast (Zero Auto-Skeleton)**: Runtime loaders NEVER auto-create missing YAML files (`LoadConfigFromFile` fails fast when a required file is missing; cloud strategies without explicit `CONFIG_PATH` may proceed via Environment/Server discovery using `LoadConfigFromFileOptional`).
   - **'go run' Support**: For development, the system robustly detects the source file directory (`cmd/<service>/`) and treats it as the home folder for configs and logs.
 
 ### 2. Harmonized Configuration System (v2.0+)
 The fleet utilizes a **Universal Configuration Template** located in `docker-deployment/modes/local/config/native.yaml`.
 - **Single Source of Truth**: All repositories symlink their local `standalone.yaml` directly to this authoritative profile.
-- **Environment Driven**: The YAML uses `${VAR:-default}` templates for all IP addresses and ports, allowing a single file to support Local, Docker, and isolated macOS (`127.0.0.2`) deployments simultaneously.
+- **Environment Driven**: The YAML uses `${VAR:default}` or `${VAR:-default}` templates (both supported by `distributed-config` `ProcessNode`) for IP addresses and ports, allowing a single file to support Local, Docker, and isolated macOS (`127.0.0.2`) deployments simultaneously.
 - **The "Chain of Truth" & Fail-Fast Guarantee**:
   1. **Validated Overrides (`CLI` / `Environment` / `YAML`)**: Configuration is validated once at boot (`LoadConfig`) and exposes safe pre-validated strings.
   2. **Zero Runtime Fallbacks**: Missing required capabilities, ports, or `VERSION.txt` MUST fail fast on the cold path. Never substitute runtime hardcoded IP/port/version fallbacks (`"127.0.0.1"`, `"0.0.0.0"`, `"0.0.1"`). (`docker-compose` / YAML templates may declare `${VAR:-default}` infrastructure parameters in config files themselves, never in application fallback branches.)
 
 ### 3. Unified Shared Engine Architecture (v1.9.92+)
 - To ensure absolute behavioral parity and memory-space unification, all non-Go languages (Python, Rust, C++, VBA) utilize the **Unified Shared Engine** (`libdistconf` / `libunilog` / `libnotif`).
-- **Single Memory State**: The shared engine ensures that multiple configuration sessions (e.g., one in the Logger and one in the Toolbox) share the same handle store and runtime environment.
+- **Per-Library Handle Store**: Multiple sessions opened against the same loaded `libdistconf` binary within a process share `libdistconf`'s `FacadeStore` (`ConfigSession` with atomic per-session reference counting); `libunilog` and `libnotif` are separate Go `c-shared` libraries with independent Go runtimes and receive resolved settings explicitly across FFI.
 - **Shared Logic**: By converging on the `src/cgo_bridge` core in `distributed-config`, all languages benefit from the exact same environment expansion, path discovery, and network sync logic.
 - **Critical Rule (FFI Stability)**: When wrapping the shared engine, the library MUST NOT be unloaded (`dlclose`). See [Hidden Patterns and Gotchas](../../03-Project-Coding/07-Hidden-Patterns-and-Gotchas.md) for details.
 
@@ -88,7 +88,7 @@ capabilities:
 - **Access Pattern (Python)**: Use `ac.get_listen_addr("log_server")` for the same.
 
 ### 7. Environment Variable Expansion
-YAML files support environment variable templates using `${VAR_NAME:-default}` syntax. These are expanded at load time by `distributed-config`.
+YAML files support environment variable templates using `${VAR_NAME:default}` or `${VAR_NAME:-default}` syntax. These are expanded at load time by `distributed-config` (`ProcessNode`).
 
 ### 8. Non-Shared & Local Configuration
 When configuration settings must remain private to a single microservice rather than shared ecosystem-wide, three distinct mechanisms are supported:
@@ -105,7 +105,7 @@ When configuration settings must remain private to a single microservice rather 
    - In `standalone` or `test` profiles, this local file is authoritative and acts as a complete, unshared override.
 
 3. **Scoped Environment Variables**:
-   - `${VAR_NAME:-default}` template placeholders in YAML resolve from the process environment.
+   - `${VAR_NAME:default}` / `${VAR_NAME:-default}` template placeholders in YAML resolve from the process environment.
    - Variables set exclusively inside a service's Docker container or systemd unit remain completely isolated from other services.
 
 ### 9. Secret Encryption & Per-Service Key Architecture (v1.9.1+)
@@ -117,11 +117,12 @@ When configuration settings must remain private to a single microservice rather 
   - Each microservice can possess its own unique RSA key pair (e.g. `tele-remote-public.pem` / `tele-remote-private.pem`).
   - Secrets encrypted with a specific service's public key can **only** be decrypted by that specific service.
   - A compromise of one service's private key does not compromise secrets encrypted for other services.
-- **Key Resolution Hierarchy**:
+- **Key Resolution Hierarchy** (`distributed-config/src/secret/crypto.go`):
   1. `BASTIEN_PRIVATE_KEY` (inline PEM string in environment)
   2. `BASTIEN_PRIVATE_KEY_PATH` (or `--key` CLI argument)
-  3. `/etc/bastien/private.pem` (Production default / Docker secret mount)
-  4. `./private.pem` (Local development fallback)
+  3. Per-service scoped key via root-confined `os.OpenRoot`: `<BASTIEN_KEYS_DIR:-/etc/bastien/keys>/<service>.pem` (hyphen/underscore forms, plus explicit trusted alias `log-shipper` → `watchdog-agent.pem`)
+  4. `/etc/bastien/private.pem` (Production default / Docker secret mount)
+  5. `./private.pem` (Local development fallback — disabled when `APP_ENV=production`)
 - **Volatility Rule**: Decrypted values must never be written to disk, logs, or distributed back to `config-server`. Services must retain decrypted secrets only in volatile memory for the duration of the connection or operation.
 - **Unified Tooling**: All key generation and encryption tasks are performed using `config-tool` (`distributed-config/cmd/config-tool`).
 
@@ -135,7 +136,7 @@ When configuration settings must remain private to a single microservice rather 
 | Environment Var Expansion | ✅ | ✅ | ✅ | ✅ | ✅ |
 | RSA Secret Decryption | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Absolute Parity (v1.9.9)** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **UnmarshalLocal** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **UnmarshalLocal** | ✅ | ✅ | ✅ | ✅ | ✅ (`GetLocal`) |
 | **Error Transparency** | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Remote Config Sync** | ✅ | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) |
 
@@ -148,7 +149,7 @@ All `microservice-toolbox` implementations must surface raw engine-level errors 
 All microservices across the ecosystem (Go, Python, Rust, C++) that consume operational configuration parameters, AI models, logging levels, timeouts, thresholds, or dynamic credentials MUST implement dynamic hot-reloading without restarting daemon processes:
 
 1. **Callback Registration**:
-   - **Go**: `appConfig.OnLiveConfUpdate(func(update map[string]interface{}) { ... })`
+   - **Go**: `appConfig.OnLiveConfUpdate(func(update map[string]map[string]string) { ... })`
    - **Python**: `config.on_live_conf_update(lambda update: controller.on_live_config_update(update))`
    - **Rust**: `config.on_live_conf_update(callback)`
 2. **Per-Turn Live Resolution**:
@@ -166,7 +167,7 @@ Microservices bootstrap with `BootstrapService`, which loads, parses, expands, a
   - In Python: Use `app_config.get_capability(name, target_model)`.
   - In Rust: Use `app_config.get_capability(name)`.
 - **Zero Redundant Secret Checks**: `appConfig.DecryptSecret(ciphertext)` natively detects `ENC(...)` tokens. It decrypts ciphertext and returns unencrypted strings unchanged. Callers MUST NOT perform manual prefix checks (`strings.HasPrefix(val, "ENC(")`).
-- **Prohibition of Mock/Static Arrays in Dynamic Endpoints**: Handlers reporting fleet or capability stats (e.g. tele-remote, monitoring dashboards) MUST derive client services and active menus dynamically from `appConfig.Config.Capabilities` and the OpenMFE registry. Hardcoded client slices or fake telemetry arrays are strictly forbidden.
+- **Prohibition of Mock/Static Arrays in Dynamic Endpoints**: Handlers reporting fleet or capability stats (e.g. tele-remote, monitoring dashboards) MUST derive client services and active menus dynamically from `appConfig.CapabilitiesSnapshot()` (or `CapabilityNames()`) and the OpenMFE registry. Hardcoded client slices or fake telemetry arrays are strictly forbidden.
 - **Zero `"<nil>"` Checks**: Rely on clean typed assertions and nil pointer safety provided by `EnsureSafeLogger` and standard Go struct unmarshaling.
 
 > [!NOTE]
