@@ -50,15 +50,16 @@ graph TD
 **Role**: The standardized entry point for all microservice bootstrapping, configuration, contracts, telemetry, resilience, and networking. Never reimplement these tools inside microservices.
 
 ### Key Features
-- **Smart Loader & `AppConfig` (`config`, `bootstrap`)**: Implements the "Hierarchy of Truth" (CLI > ENV > YAML > Config-Server), `BootstrapService` / `init_microservice`, `DecryptSecret`, `OnLiveConfUpdate`, unique-port validation, and **CLI Docker Guard** (`--host`/`--port`/`--grpc_host`/`--grpc_port` ignored inside containers).
+- **Smart Loader, Explicit `ConfigMode` & `AppConfig` (`config`, `bootstrap`)**: Implements the "Hierarchy of Truth" (CLI > ENV > YAML > Config-Server), `BootstrapService` / `init_microservice`, explicit `ConfigMode` (`LOCAL_ONLY`, `REMOTE_OPTIONAL`, `REMOTE_REQUIRED`) + `ConfigStatus` (`Status()` / `get_status()`), `DecryptSecret`, `OnLiveConfUpdate`, unique-port validation, Go typed stdlib `flag.CommandLine` read-only shadow support, and **CLI Docker Guard** (`--host`/`--port`/`--grpc_host`/`--grpc_port` ignored inside containers).
 - **Business Data Standards**: Unified models defined in `schemas/business`:
     - `MarketEvent`: Low-latency L1/L2 data envelope.
     - `OHLCV`: Standardized time-series bars.
     - `Signal`: Unified strategy signals (Buy/Sell/Exit).
 - **Dedicated Versioning (`appConfig.GetVersion()` / `app_config.get_version()`)**: Exposed directly on `AppConfig` across **Go, Python, Rust, C++17, and VBA**, resolving strictly from `VERSION.txt` (fail-fast if missing; zero runtime `APP_VERSION`/`SERVICE_VERSION` overrides, zero `"0.0.1"` fallbacks, and zero ad-hoc `VERSION.txt` scanning loops in services).
-- **Declarative `ServiceSpec` & `ExchangeContract`s (`spec`, `contracts`)**: Auto-enriches `URL`, `%s` port substitution in `Framing`, `DataStructure` (`version` via `AppConfig.GetVersion()`, `capability`, `ports`, `node`), `NavRoute`, `Canvas`, and `Health` during `BuildSpecFromConfig` / `PublishWithLifecycle`, plus built-in IDL/route extractors (`ExtractProtoTextOperations`/`extract_proto_operations`, `ExtractCapnpOperations`/`extract_capnp_operations`, `RenderProtoIDL`, `extract_fastapi_operations`) across Go, Python, Rust, C++17, and pure C11 (`contracts.h`).
-- **Real-Time Transport WireTap (`wiretap`)**: Lock-free per-edge & segregated channel telemetry (`SetEnabled`/`IsEnabled`, `ConfigureFromConfig`, `RecordEvent`, `Snapshot`) across **Go, Python, Rust, and C++17**, auto-initialized by `BootstrapService` / `init_microservice`.
-- **Resilience, Connectivity, Lifecycle & Direct Alerts**: Infinite-retry `conn_manager`, config-verbatim `connectivity.Resolver` (no `0.0.0.0` rewrite), LIFO `lifecycle.Manager`, gRPC `network` server builders, `teleremote` client, NATS `messaging` connector, and `NotificationClient` (via `libnotif`).
+- **Declarative `ServiceSpec` & `ExchangeContract`s (`spec`, `contracts`)**: Auto-enriches `URL`, `%s` port substitution in `Framing`, `DataStructure` (`version` via `AppConfig.GetVersion()`, `capability`, `ports`, `node`), `NavRoute`, `Canvas`, and `Health` during `BuildSpecFromConfig` / `PublishWithLifecycle`, plus `EnvelopeOptions` (`reliable`/`exhaustive`), `ExtractProtoDescriptorOperations`, and built-in IDL/route extractors (`ExtractProtoTextOperations`/`extract_proto_operations`, `ExtractCapnpOperations`/`extract_capnp_operations`, `RenderProtoIDL`, `extract_fastapi_operations`) across Go, Python, Rust, C++17, and pure C11 (`contracts.h`).
+- **Real-Time Transport WireTap (`wiretap`)**: Atomic fast-off per-edge & segregated channel telemetry (`SetEnabled`/`IsEnabled`, `ConfigureFromConfig`, `RecordEvent`, `Snapshot`, distinct `service_id` vs `instance_id`, `MaxReporters = 256`, `ReporterHealth`, HTTPS across Go/Python/Rust `rustls`/C++ `libcurl`) across **Go, Python, Rust, and C++17** (`sync.Map` + atomic CAS in Go, `RwLock`/`shared_mutex` + atomics in Rust/C++, `threading.Lock` in Python), auto-initialized by `BootstrapService` / `init_microservice`.
+- **Resilience, Connectivity, Cooperative Lifecycle & Direct Alerts**: Authoritative `SafeSocket` `conn_manager` (`SafeSocket_SendEx` 3-state `OK` / `NOT_SENT` / `DELIVERY_UNKNOWN` zero-replay, post-jitter `max_delay` clamp), config-verbatim `connectivity.Resolver` (no `0.0.0.0` rewrite), cooperative LIFO `lifecycle.Manager` (`10s` per-hook timeout + cancellation tokens), gRPC `network` server builders, `teleremote` client, NATS `messaging` connector, and `NotificationClient` (via `libnotif`).
+- **Shared Specs & Lean Packaging (`specs/`)**: Single-owner `specs/ownership.yaml` + executable `specs/test-vectors/*.json` verified across Go, Python, Rust, and C++17; slim Python base deps (`pyyaml`, `cryptography` + optional extras) and Rust `default = ["core", "observability"]` + `--features full`.
 - **The Mirroring Mandate**: Go is the source of truth. Features MUST be ported to Python, Rust, and C++ in the same development cycle to maintain parity.
 
 ---
@@ -95,7 +96,7 @@ graph TD
 
 ### Architecture
 - **Lifecycle & Concurrency Safety**: `SocketClient` enforces a 4-state lifecycle (`CLOSED -> OPENING -> OPEN -> CLOSING -> CLOSED`) with dial `context.Context` cancellation on `Close()` and lock-free `atomic.Pointer` steady-state I/O; `SocketServer` atomically synchronizes listener state, `WaitGroup`, and `activeConns` registration with bounded `ShutdownTimeout` (`5s` default) draining.
-- **Framing & Fail-Closed TLS**: 4-byte Big-Endian length framing with inline `smallWriteBuf [512]byte` (`0 B/op, 0 allocs/op` for `<= 508B`), `readMu`-serialized `Peek(4)` header parsing, `MaxPayloadSize = 64MB` + `ReadMessageBounded`, fail-closed non-local TLS policy (`ErrTLSCredentialsRequired`, `ValidateTLSMode`), and cryptographic mTLS `PeerVerification` (`GetPeerVerification(conn)` / `RequireVerifiedIdentity`).
+- **Framing, 3-State Write Outcomes & Fail-Closed TLS**: 4-byte Big-Endian length framing with inline `smallWriteBuf [512]byte` (`0 B/op, 0 allocs/op` for `<= 508B`), `readMu`-serialized `Peek(4)` header parsing, `MaxPayloadSize = 64MB` + `ReadMessageBounded`, explicit `ErrDeliveryUnknown` / `WriteDeliveryUnknownError` + C ABI `SafeSocket_SendEx` (`WriteStatusOK`, `WriteStatusNotSent`, `WriteStatusDeliveryUnknown`) separating `0`-byte `NOT_SENT` from `>0`-byte closed-socket `DELIVERY_UNKNOWN`, fail-closed non-local TLS policy (`ErrTLSCredentialsRequired`, `ValidateTLSMode`), and cryptographic mTLS `PeerVerification` (`GetPeerVerification(conn)` / `RequireVerifiedIdentity`).
 - **Unified Hybrid Timeouts & Unilateral Heartbeats**: `models.ResolveRuntimeConfig` / `ResolveHybridTimeouts` sets `60s`/`10m` (local TCP/TLS), `30s`/`3m` (Docker TCP/TLS), `5s` (UDP), and `0` infinite wait (SHM, or explicit `DisableTimeout: true` / `Deadline < 0` / `SetIdleTimeout(0)`), with client-driven unilateral 0-byte heartbeats (`IdleTimeout / 2.5`) and synchronous worker teardown.
 - **SHM, RUDP & WireTap**: Exclusive atomic `StatusConnecting` SHM claim (`ErrShmBusy`), monotonic `OffsetSessionGen`, and dead-PID zombie reclamation; bounded `udp-reliable` (`rudpMaxWindow = 256`, in-order delivery, terminal `ErrDeliveryFailed`); lazy WireTap telemetry worker with barrier-acknowledged `FlushTelemetry(timeout)`.
 
@@ -104,11 +105,11 @@ graph TD
 ## 🔄 Polyglot Development Workflow
 Developing across library (parent) and microservice (child) boundaries requires a coordinated ritual.
 
-### 1. Local Override (Simultaneous Dev)
-To work on a library and a microservice at the same time without pushing intermediate versions:
-- **Go**: Use `go.mod` `replace` directives to point to your local library clone.
-- **Python**: Use `pip install -e /path/to/local/lib`.
-- **Rust**: Use `[patch.crates-io]` in `Cargo.toml`.
+### 1. Local-First Workspace Resolution (Zero Manifest Path Pollution)
+To work on a library and a microservice simultaneously without polluting committed manifests (`go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt` MUST keep canonical GitHub module paths / commit-pinned Git URLs — never commit `replace => ../`, `path = "../"`, or `-e ../`):
+- **Go**: Workspace root `go.work` lists all local Go modules automatically (ignored in standalone CI/Docker via `GOWORK=off`).
+- **Rust**: Workspace root `.cargo/config.toml` declares `paths = [...]` so sibling crates override Git dependencies locally (ignored in standalone CI/Docker builds).
+- **Python**: `bootstrap_microservice` and `.venv` `_bastien_workspace.pth` prepend local sibling Python packages ahead of installed `site-packages`.
 
 ### 2. The Atomic Update Ritual
 When a core API change occurs:
