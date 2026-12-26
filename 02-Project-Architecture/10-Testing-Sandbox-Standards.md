@@ -60,6 +60,23 @@ To prevent duplicate test maintenance and eliminate blurred boundaries across re
 3. **Adversarial & Fault-Injection Mandate**:
    - Every feature or protocol test suite must pair normal-operation tests with adversarial fault scenarios: timeouts, buffer saturation, oversized/corrupt frames (`MaxPayloadSize`), stale revision conflicts, concurrent writer races (`go test -race`), and disk/crash recovery.
 
+## 🗄️ Ecosystem `testdb` Database Isolation Mandate (NON-NEGOTIABLE)
+
+The Bastien-Antigravity PostgreSQL/TimescaleDB cluster (`:5432`) maintains **3 strictly separated canonical databases** provisioned by `docker-deployment/modes/docker/init-db/01-init.sql`, `03-least-privilege-roles.sql`, and local/Docker startup reconcilers:
+
+| Database | Extensions | Purpose | Test Writes Permitted? |
+| :--- | :--- | :--- | :--- |
+| **`maindb`** | `timescaledb` | Production domain & financial time-series data | **NEVER** |
+| **`obsidiandb`** | `timescaledb`, `vector` | Live AI, multi-tenant RAG vaults, Strategic Nexus, Web IAM, Watchdog `fleet_error_logs` | **NEVER** |
+| **`testdb`** | `timescaledb`, `vector` | Dedicated **Ecosystem Test Database** (`capabilities.timescale_db.test_db_name: ${TEST_DBNAME:testdb}`) | **YES (EXCLUSIVELY)** |
+
+### Mandatory Isolation Rules for All Developers, Tests, and AI Agents:
+1. **Strict `testdb` Routing**: ALL database integration tests, sandbox brain fixtures, and test/mock schemas — including `"test_domain_brain"`, `"test-domain-brain"`, `"test_rag_engine"`, `"test_rag_kms_ext"`, `"clean-dest-brain"`, `"mock-vault"`, `"docker-bridge-brain"`, `"docker-sandbox-brain"`, and any `test_*` / `test-*` / `mock_*` / `mock-*` / `*-sandbox-*` schemas — **MUST** target **`testdb`** exclusively via `capabilities.timescale_db.test_db_name` (`get_test_db_name(config)` / `resolve_test_db_name(config)`).
+2. **Zero Live Workspace Registration Pollution**: Unit tests and `--sandbox` brain scaffolds MUST NEVER register ephemeral `/tmp` or test workspaces into the live `obsidiandb`-backed `09-RAG-Engine/workspaces.yaml`.
+3. **Dual Mechanical Enforcement**:
+   - **Cold-Path Runtime Fail-Fast**: PostgreSQL store initializers (`09-RAG-Engine` and `08-Squad-Agent`) refuse to create test/ephemeral schemas inside `obsidiandb` or `maindb` and fail fast with `ValueError`.
+   - **Static Fleet Audit Gate**: `./fleet.sh audit` (`validate_compliance.py`) enforces `TEST_DB_ISOLATION_VIOLATION` on any database test that creates test schemas without targeting `testdb` or using a mocked pool.
+
 ## 🤖 AI Governance
 AI agents are encouraged to generate new scenarios directly in `01-Specifications/` and provide corresponding validation logic in `02-Scenarios/` to ensure 100% specification coverage.
 

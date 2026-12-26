@@ -130,15 +130,14 @@ When configuration settings must remain private to a single microservice rather 
 
 | Feature | Go | Python | Rust | C++ | VBA |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Layered YAML Loading | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `config/` Directory Fallback | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Layered YAML Loading & 4-Level Root Discovery | ✅ | ✅ | ✅ | ✅ | ✅ |
 | CLI Flag Overrides | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Environment Var Expansion | ✅ | ✅ | ✅ | ✅ | ✅ |
-| RSA Secret Decryption | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Absolute Parity (v1.9.9)** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **UnmarshalLocal** | ✅ | ✅ | ✅ | ✅ | ✅ (`GetLocal`) |
-| **Error Transparency** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Remote Config Sync** | ✅ | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) |
+| Environment Var Expansion (`${VAR:default}` / `${VAR:-default}`) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| RSA Secret Decryption (`os.OpenRoot` Scoped Keys) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **C ABI v1 Parity (`DISTCONF_ABI_VERSION = 1`)** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **UnmarshalLocal / `ApplyFileOverride`** | ✅ | ✅ | ✅ | ✅ | ✅ (`GetLocal`) |
+| **Error Transparency (`_Thread_local`)** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Remote Config Sync (Epoch-Aware OCC)** | ✅ | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) | ✅ (CGO) |
 
 ### 11. Error Transparency (v1.9.9+)
 All `microservice-toolbox` implementations must surface raw engine-level errors from the underlying `distributed-config` bridge.
@@ -172,3 +171,5 @@ Microservices bootstrap with `BootstrapService`, which loads, parses, expands, a
 
 > [!NOTE]
 > **RSA Encryption (`ENC(...)`)** is now a cross-language standard. You can safely use encrypted secrets in shared configuration files across the entire fleet.
+>
+> *Architecture Decisions*: [[ADR-002-Static-Loading-Law]], [[ADR-005-Distributed-Config-Atomic-RCU-Epoch-OCC-Scoped-Keys-And-Cached-FFI]].

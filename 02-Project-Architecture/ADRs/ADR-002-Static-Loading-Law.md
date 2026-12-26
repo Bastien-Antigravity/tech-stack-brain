@@ -37,4 +37,4 @@ All Go-based shared libraries in the Bastien-Antigravity ecosystem MUST be treat
 - **Negative**: Slightly higher memory footprint for short-lived processes (though negligible in our microservice context).
 
 ---
-*Linked Docs: [[07-Hidden-Patterns-and-Gotchas]], [[distributed-config/README]]*
+*Linked Docs: [[07-Hidden-Patterns-and-Gotchas]], [[distributed-config/README]], [[ADR-005-Distributed-Config-Atomic-RCU-Epoch-OCC-Scoped-Keys-And-Cached-FFI]]*

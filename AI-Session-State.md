@@ -28,3 +28,9 @@ tags:
 - **Summary**: Corrected code-vs-doc drift in `02-Project-Architecture/Global-Architecture-Rules.md` and `07-Configuration-Standard.md`:
   - Removed retired `nilaway`/mutation-testing reference and illegal `go work init` Dockerfile rule in `Global-Architecture-Rules.md`, replacing them with the active 5-engine `./fleet.sh audit` gate and lockfile-exact `GOWORK=off` builds; resolved contradictory gRPC lifecycle sentence.
   - Removed retired `Auto-Skeleton` claim in `07-Configuration-Standard.md`, corrected Go `OnLiveConfUpdate` callback type (`map[string]map[string]string`), replaced `appConfig.Config.Capabilities` with `appConfig.CapabilitiesSnapshot()`, documented `${VAR:default}` + `${VAR:-default}`, updated the 5-tier private key hierarchy (`os.OpenRoot`), corrected VBA `UnmarshalLocal` (`GetLocal`), and removed cross-library Go-heap overclaim.
+
+
+---
+
+## 2026-12-26 (UTC) — Ecosystem `testdb` Database Isolation Standard
+- Codified the 3-database PostgreSQL/TimescaleDB topology (`maindb`, `obsidiandb`, `testdb`) and mandatory `testdb` isolation rule across `02-Project-Architecture/Global-Architecture-Rules.md` and `02-Project-Architecture/10-Testing-Sandbox-Standards.md` (covering `"test_domain_brain"`, `"test_rag_engine"`, `"test_rag_kms_ext"`, `"clean-dest-brain"`, `"mock-vault"`, and all `test_*`/`mock-*`/`*-sandbox-*` schemas).

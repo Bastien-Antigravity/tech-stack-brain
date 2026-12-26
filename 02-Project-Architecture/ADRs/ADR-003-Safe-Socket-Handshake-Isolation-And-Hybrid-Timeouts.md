@@ -57,4 +57,4 @@ In `SocketServer.Accept()` (`safe-socket/src/facade/socket_server.go`):
 - **Note for AI Agents**: Never move `conn.SetIdleTimeout(idleTimeout)` above `proto.WaitInitiation(conn)` in `SocketServer.Accept()`, and never re-introduce retry loops inside `SocketClient.Open()`.
 
 ---
-*Linked Nodes:* [[ADR-001-Safe-Socket-Protocol]], [[FEAT-004-Identity-Handshake]], [[FEAT-003-Deadline-Management]], [[FEAT-007-Reconnection-Strategy]], [[FEAT-004-Connection-Resilience]]
+*Linked Nodes:* [[ADR-001-Safe-Socket-Protocol]], [[ADR-004-Safe-Socket-Dual-Mode-AutoTLS-Pure-Config-And-Zero-Copy-FFI]], [[FEAT-004-Identity-Handshake]], [[FEAT-003-Deadline-Management]], [[FEAT-007-Reconnection-Strategy]], [[FEAT-004-Connection-Resilience]]
