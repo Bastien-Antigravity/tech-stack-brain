@@ -38,7 +38,7 @@ Because committed `go.mod` files are strictly prohibited from containing local `
 
 ```dockerfile
 # === BUILD STAGE ===
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/<service-name>"
 
