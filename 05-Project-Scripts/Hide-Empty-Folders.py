@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 # coding:utf-8
+# cli:allow-print
+
 """
 ESSENTIAL PROCESS:
 Hides folders in Obsidian that do not contain any .md files 
@@ -15,30 +17,13 @@ KEY PARAMETERS:
 - VAULT_ROOT: The target Obsidian vault root.
 - IGNORE_DIRS: Technical folders to skip during the scan.
 """
-import os, sys
-# Ensure we are running inside the virtual environment
-_venv_dir = os.path.dirname(os.path.abspath(__file__))
-while _venv_dir and _venv_dir != '/' and not os.path.exists(os.path.join(_venv_dir, ".venv")):
-    _parent = os.path.dirname(_venv_dir)
-    if _parent == _venv_dir:
-        break
-    _venv_dir = _parent
-_venv_python = os.path.join(_venv_dir, ".venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(_venv_dir, ".venv", "bin", "python3")
-if os.path.exists(_venv_python):
-    try:
-        if not os.path.samefile(sys.executable, _venv_python):
-            os.execl(_venv_python, _venv_python, *sys.argv)
-    except OSError:
-        pass
-
 
 from os import walk as osWalk
-from pathlib import Path
-from typing import List
+from pathlib import Path as pathPath, PureWindowsPath as pathPureWindowsPath
 
 # ### CONFIGURATIONS ###
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = pathPath(__file__).resolve().parent
 # tech-stack-brain/05-Project-Scripts -> parent is tech-stack-brain -> parent is obsidian-brain (VAULT_ROOT)
 VAULT_ROOT = SCRIPT_DIR.parents[1]
 
@@ -54,7 +39,7 @@ IGNORE_DIRS = {
 
 # -----------------------------------------------------------------------------------------------
 
-def contains_md_recursive(folder: Path) -> bool:
+def contains_md_recursive(folder: pathPath) -> bool:
     """
     True if this folder contains at least one .md file 
     within itself or any sub-folder.
@@ -75,7 +60,8 @@ def css_escape(path_str: str) -> str:
     """
     Escapes quotes and normalizes slashes for CSS selectors.
     """
-    return path_str.replace("\\", "/").replace('"', '\\"')
+    normalized = pathPureWindowsPath(path_str).as_posix() if path_str else ""
+    return normalized.replace('"', '\\"')
 
 # -----------------------------------------------------------------------------------------------
 
@@ -90,7 +76,7 @@ def main() -> None:
     folders_to_hide = []
 
     for root, dirs, files in osWalk(VAULT_ROOT):
-        root_path = Path(root)
+        root_path = pathPath(root)
 
         # Ignore technical directories
         dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]

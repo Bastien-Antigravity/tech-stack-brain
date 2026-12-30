@@ -19,7 +19,7 @@ tags:
 
 ### Fixed Version Rule
 To ensure 100% reproducibility and prevent "it works on my machine" drift, all microservices MUST pin their language runtimes in CI/CD pipelines and Dockerfiles to the current **Ecosystem Baseline**:
-- **Go**: `1.25`
+- **Go**: `1.26`
 - **Python**: `3.12`
 - **Rust**: `1.91`
 - **C/C++**: (System toolchain consistent with `alpine:3.20`)
