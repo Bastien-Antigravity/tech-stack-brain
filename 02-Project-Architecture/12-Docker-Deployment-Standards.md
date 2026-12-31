@@ -33,34 +33,39 @@ Every microservice that runs containerized must provide a production-ready `Dock
 ### A. Standalone Build Rule
 Running `docker build -t <image> .` from the repository root **MUST** succeed without requiring external filesystem mounts or assuming parent directory access.
 
-### B. Shared Library Resolution for Polyglot & CGO Directives (`go work init`)
-Because committed `go.mod` files are strictly prohibited from containing local `replace => ../...` directives (`GO_LOCAL_REPLACE_POLLUTION`), Go and CGO multi-stage Dockerfiles must clone the authoritative ecosystem library repositories on `develop` and wire them using `go work init`:
+### B. Lockfile-Exact Multi-Stage Build Standards (`GOWORK=off`, `--locked`, `fleet-ffi.lock`)
+Because committed `go.mod`, `Cargo.toml`, and `requirements*.txt` files are strictly prohibited from containing local filesystem overrides (`GO_LOCAL_REPLACE_POLLUTION`, `RUST_LOCAL_PATH_POLLUTION`, `PYTHON_LOCAL_PATH_POLLUTION`), Dockerfiles MUST build strictly from committed lockfiles and pinned commit SHAs — **never** cloning floating branches (`git clone -b develop/main/master`) or overriding lockfiles with `go work init` (enforced by `DOCKERFILE_UNPINNED_GIT_CLONE`, `DOCKERFILE_GOWORK_OVERRIDE`, and `master-docker-publish.yml`):
 
+#### 1. Go Microservices (`golang:1.26-alpine` → `alpine:3.20`)
 ```dockerfile
 # === BUILD STAGE ===
 FROM golang:1.26-alpine AS builder
 
 LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/<service-name>"
 
-RUN apk add --no-cache git gcc musl-dev ca-certificates tzdata
+RUN apk add --no-cache git ca-certificates tzdata
 
-WORKDIR /workspace
+ENV GOPRIVATE="github.com/Bastien-Antigravity/*" \
+    GOWORK=off
 
-# Clone shared library modules for go.work resolution in builder stage
-RUN git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/microservice-toolbox.git /workspace/microservice-toolbox && \
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/distributed-config.git /workspace/distributed-config && \
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/safe-socket.git /workspace/safe-socket && \
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/universal-logger.git /workspace/universal-logger && \
-    git clone --depth 1 -b develop https://github.com/Bastien-Antigravity/flexible-logger.git /workspace/flexible-logger
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=secret,id=fleet_token \
+    set -eu; \
+    if [ -s /run/secrets/fleet_token ]; then \
+      export GIT_CONFIG_GLOBAL=/tmp/fleet.gitconfig; \
+      TOKEN=$(tr -d '[:space:]' < /run/secrets/fleet_token); \
+      git config --file "$GIT_CONFIG_GLOBAL" url."https://x-access-token:${TOKEN}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"; \
+    fi; \
+    trap 'rm -f /tmp/fleet.gitconfig' EXIT; \
+    retry() { n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 4 ] && return 1; echo "Download failed (attempt $n/4), retrying in $((n * 5))s..." >&2; sleep $((n * 5)); done; }; \
+    retry go mod download && \
+    go mod verify
 
-WORKDIR /workspace/<service-name>
 COPY . .
 
-RUN cd /workspace && \
-    go work init ./<service-name> ./microservice-toolbox ./distributed-config ./safe-socket ./universal-logger ./flexible-logger && \
-    cd /workspace/<service-name> && \
-    VERSION=$(cat VERSION.txt) && \
-    CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X 'github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/version.BuildVersion=${VERSION}'" -o /<service-name>-bin ./cmd/<service-name>
+RUN VERSION=$(tr -d '[:space:]' < VERSION.txt) && test -n "${VERSION}" && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X 'github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/version.BuildVersion=${VERSION}'" -o /<service-name>-bin ./cmd/<service-name>
 
 # === RUNTIME STAGE ===
 FROM alpine:3.20
@@ -68,9 +73,17 @@ LABEL org.opencontainers.image.source="https://github.com/Bastien-Antigravity/<s
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /<service-name>
 COPY --from=builder /<service-name>-bin /<service-name>/<service-name>
-COPY --from=builder /workspace/<service-name>/VERSION.txt /<service-name>/VERSION.txt
+COPY --from=builder /src/VERSION.txt /<service-name>/VERSION.txt
 ENTRYPOINT ["/<service-name>/<service-name>"]
 ```
+
+#### 2. Rust Microservices (`rust:1.91-alpine` → `alpine:3.20`)
+- Fetch and compile strictly against the committed lockfile: `cargo fetch --locked && cargo build --release --locked`.
+- Copy the compiled release binary (`--chmod=755`) and `VERSION.txt` into `alpine:3.20` with `LABEL org.opencontainers.image.source`.
+
+#### 3. Python + CGO Microservices (`golang:1.26-bookworm` → `python:3.12-slim-bookworm`)
+- Copy `fleet-ffi.lock` and fetch each shared CGO repository (`universal-logger`, `distributed-config`, `safe-socket`, `microservice-toolbox`) by its exact pinned 40-char commit SHA using BuildKit `--mount=type=secret,id=fleet_token` with `GOWORK=off` and `go mod download && go mod verify`.
+- Compile `libunilog.so`, `libdistconf.so`, and `libsafesocket.so` (`-buildmode=c-shared`), install pinned ecosystem Python packages into `/app/.venv` (`python -m pip`), copy `VERSION.txt`, and export `LD_PRELOAD=/usr/local/lib/libunilog.so` along with `LIBUNILOG_PATH`, `LIBDISTCONF_PATH`, and `LIBSAFESOCKET_PATH`.
 
 ### C. Host-Native Supervisor vs. Containerized Log Shipper
 `watchdog-agent`'s process-supervision daemon (`--mode=all` / `--supervise=true`) operates on native host PIDs and host symlinks under Mode 1 (`./fleet.sh local`). Inside Docker/Production compose stacks, the same image runs strictly in stateless shipper mode (`log-shipper` via `--mode=shipper`, `--supervise=false`, `--rest=false`), tailing the shared `fleet-logs` volume into `obsidiandb` (`watchdog_agent.fleet_error_logs`).
@@ -84,10 +97,10 @@ To prevent port collision across native host execution and Docker containers:
 1. **Host Execution (`local`)**:
    Binds directly to `127.0.0.1`.
 2. **Container Host Port Mapping (`docker`)**:
-   Containers bind to host loopback alias `127.0.0.2` via `${HOST_IP:-127.0.0.1}` override or explicit isolated interface:
+   Containers bind to host loopback alias `127.0.0.2` via `${HOST_IP:-127.0.0.2}` (or `HOST_IP=0.0.0.0` in production VPS mode):
    ```yaml
    ports:
-     - "${HOST_IP:-127.0.0.1}:${WB_PORT:-5000}:${WB_PORT:-5000}"
+     - "${HOST_IP:-127.0.0.2}:${WB_PORT:-5000}:${WB_PORT:-5000}"
    ```
 3. **Inter-Container Communication**:
    All services communicate over the named bridge network `teleremote-network` using service aliases (e.g. `http://config-server:3306`, `nats://nats-server:4222`, `postgresql://timescale-db:5432`).

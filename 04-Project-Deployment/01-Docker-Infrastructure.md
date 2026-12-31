@@ -22,7 +22,7 @@ The platform runs as a set of Docker containers orchestrated by `docker-compose`
 ### Infrastructure Services
 | Service | Image | Default Port | Purpose |
 |---|---|---|---|
-| `timescale-db` | `timescale/timescaledb-ha:pg18` | 5432 | TimescaleDB for time-series storage |
+| `timescale-db` | `timescale/timescaledb-ha:pg16` | 5432 | TimescaleDB for time-series storage |
 | `nats-server` | `nats:2.12.6-alpine3.22` | 4222 | NATS messaging bus |
 
 ### Application Services
@@ -42,7 +42,7 @@ AI Agents should use the following logic:
 ## 🌐 Network Topology
 - **The Standard**: All services reside on a shared, external bridge network named **`teleremote-network`**.
 - **Service Discovery**: Use container names as hostnames (e.g., `http://log-server:9020`, `nats-server:4222`).
-- **External Access**: Port mappings default to standard loopback `${HOST_IP:-127.0.0.1}` across macOS, Linux, and Windows. For production VPS deployments, `HOST_IP=0.0.0.0` is used.
+- **External Access**: Docker Compose port mappings default to the isolated loopback alias `${HOST_IP:-127.0.0.2}` (while Local Native host execution binds `127.0.0.1`, and Production VPS deployments use `HOST_IP=0.0.0.0`).
 
 ## 🔑 Secrets Management (Zero-Knowledge Pattern)
 The platform follows a **Sovereign Decryption** pattern to ensure end-to-end security of sensitive configuration:
